@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MQTT over QUIC × Edge AIoT 弱網傳輸與即時監控分析平台</title>
+  <meta name="description" content="比較 MQTT over QUIC (RFC 9000) 與 MQTT over TCP+TLS 1.3 在弱網丟包、Head-of-Line Blocking、0-RTT 重連與 Wi-Fi/4G 連線遷移下的 Edge AIoT 即時效能平台" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <h1>MQTT over QUIC × Edge AIoT 監控與效能分析平台</h1>
+        <p class="subtitle">雙協議即時對照實驗室 — RFC 9000 QUIC (Multi-Stream / 0-RTT / Connection Migration) vs. TCP + TLS 1.3</p>
+      </div>
+      <div class="topbar-actions">
+        <div class="conn-status-group" aria-label="雙協議連線狀態">
+          <div class="status-chip" id="status-quic-chip">
+            <span class="dot" id="dot-quic"></span>
+            <span class="chip-label">QUIC</span>
+            <span class="mono chip-meta" id="meta-quic-addr">--</span>
+          </div>
+          <div class="status-chip" id="status-tcp-chip">
+            <span class="dot" id="dot-tcp"></span>
+            <span class="chip-label">TCP+TLS</span>
+            <span class="mono chip-meta" id="meta-tcp-addr">--</span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-subtle" id="btn-reset">重置數據</button>
+          <a class="btn btn-subtle" id="btn-export-csv" href="/api/export/csv" download>匯出 CSV</a>
+          <a class="btn btn-primary" id="btn-export-json" href="/api/export/json" download>匯出報告 JSON</a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 1. Network Impairment & Live Demo Control Deck -->
+    <section class="panel control-deck" aria-labelledby="control-deck-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="control-deck-title">弱網環境劣化與移動切網控制台</h2>
+          <p class="panel-desc">即時調整代理層延遲、抖動與丟包率，或一鍵觸發移動網路切換與 0-RTT 握手對照測試</p>
+        </div>
+        <div class="preset-bar" role="group" aria-label="網路情境預設">
+          <button type="button" class="preset-btn active" data-preset="baseline" id="preset-baseline">正常基線 (15ms / 0%)</button>
+          <button type="button" class="preset-btn" data-preset="mobile_lte" id="preset-mobile_lte">行動 4G (45ms / 4%)</button>
+          <button type="button" class="preset-btn" data-preset="weak_net" id="preset-weak_net">弱網高丟包 (65ms / 10%)</button>
+          <button type="button" class="preset-btn" data-preset="burst_loss" id="preset-burst_loss">突發掉包壓測 (90ms / 15%)</button>
+        </div>
+      </div>
+
+      <div class="control-grid">
+        <div class="slider-group">
+          <div class="slider-item">
+            <div class="slider-header">
+              <label for="slider-rtt">基礎往返延遲 (Base RTT)</label>
+              <span class="mono value-readout" id="val-rtt">15 ms</span>
+            </div>
+            <input type="range" id="slider-rtt" min="0" max="250" step="5" value="15" />
+          </div>
+
+          <div class="slider-item">
+            <div class="slider-header">
+              <label for="slider-jitter">網路抖動 (Jitter)</label>
+              <span class="mono value-readout" id="val-jitter">±2 ms</span>
+            </div>
+            <input type="range" id="slider-jitter" min="0" max="80" step="1" value="2" />
+          </div>
+
+          <div class="slider-item">
+            <div class="slider-header">
+              <label for="slider-loss">封包遺失率 (Packet Loss)</label>
+              <span class="mono value-readout" id="val-loss">0.0 %</span>
+            </div>
+            <input type="range" id="slider-loss" min="0" max="30" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="toggle-and-actions">
+          <div class="toggle-row">
+            <label class="switch-label" for="toggle-multistream">
+              <input type="checkbox" id="toggle-multistream" checked />
+              <span>QUIC Multi-Stream 獨立通道</span>
+              <small>關閉可驗證單流 HoL 阻塞對照</small>
+            </label>
+            <label class="switch-label" for="toggle-burst">
+              <input type="checkbox" id="toggle-burst" />
+              <span>Gilbert-Elliott 突發丟包</span>
+              <small>模擬真實無線訊號連續衰落</small>
+            </label>
+          </div>
+
+          <div class="demo-trigger-row">
+            <button type="button" class="btn btn-action-handover" id="btn-handover">
+              <span class="btn-title">模擬 Wi-Fi ↔ 4G 切網</span>
+              <span class="btn-sub">QUIC Connection Migration vs. TCP RST 重連</span>
+            </button>
+            <button type="button" class="btn btn-action-bench" id="btn-reconnect-bench">
+              <span class="btn-title">實測 0-RTT vs. TCP+TLS 握手</span>
+              <span class="btn-sub">即時量測三種模式建連耗時 (ms)</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. KPI Summary Comparison Row -->
+    <section class="kpi-grid" aria-label="核心效能指標對比">
+      <article class="kpi-card">
+        <div class="kpi-label">控制與告警通道 P95 延遲</div>
+        <div class="kpi-compare">
+          <div class="kpi-col quic">
+            <span class="proto-tag quic">QUIC</span>
+            <strong class="mono kpi-num" id="kpi-quic-p95">--</strong>
+            <span class="unit">ms</span>
+          </div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-col tcp">
+            <span class="proto-tag tcp">TCP+TLS</span>
+            <strong class="mono kpi-num" id="kpi-tcp-p95">--</strong>
+            <span class="unit">ms</span>
+          </div>
+        </div>
+        <div class="kpi-footnote" id="kpi-p95-delta">等待封包統計中...</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">Head-of-Line 阻塞觀測 (告警平均延遲)</div>
+        <div class="kpi-compare">
+          <div class="kpi-col quic">
+            <span class="proto-tag quic">QUIC Alert</span>
+            <strong class="mono kpi-num" id="kpi-quic-alert">--</strong>
+            <span class="unit">ms</span>
+          </div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-col tcp">
+            <span class="proto-tag tcp">TCP Alert</span>
+            <strong class="mono kpi-num" id="kpi-tcp-alert">--</strong>
+            <span class="unit">ms</span>
+          </div>
+        </div>
+        <div class="kpi-footnote" id="kpi-hol-note">TCP HoL 阻塞次數：0 ｜ QUIC 獨立重傳 UDP：0</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">最近握手／重連耗時</div>
+        <div class="kpi-compare">
+          <div class="kpi-col quic">
+            <span class="proto-tag quic" id="kpi-quic-hs-tag">QUIC 1-RTT</span>
+            <strong class="mono kpi-num" id="kpi-quic-hs">--</strong>
+            <span class="unit">ms</span>
+          </div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-col tcp">
+            <span class="proto-tag tcp">TCP+TLS</span>
+            <strong class="mono kpi-num" id="kpi-tcp-hs">--</strong>
+            <span class="unit">ms</span>
+          </div>
+        </div>
+        <div class="kpi-footnote" id="kpi-hs-note">點擊「實測 0-RTT」比較三種握手速度</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-label">移動切網存活 (Connection Migration)</div>
+        <div class="kpi-compare">
+          <div class="kpi-col quic">
+            <span class="proto-tag quic">QUIC 遷移</span>
+            <strong class="mono kpi-num" id="kpi-quic-mig">0</strong>
+            <span class="unit">次 (0ms中斷)</span>
+          </div>
+          <div class="kpi-divider"></div>
+          <div class="kpi-col tcp">
+            <span class="proto-tag tcp">TCP 斷線</span>
+            <strong class="mono kpi-num" id="kpi-tcp-drop">0</strong>
+            <span class="unit">次重建</span>
+          </div>
+        </div>
+        <div class="kpi-footnote mono" id="kpi-cid-note">QUIC CID: --</div>
+      </article>
+    </section>
+
+    <!-- 3. Real-Time Charts Row -->
+    <section class="charts-grid" aria-label="即時效能圖表">
+      <article class="panel chart-panel chart-wide">
+        <div class="panel-head compact">
+          <div>
+            <h2>即時端到端延遲時間序列 (Alert &amp; Telemetry E2E Latency)</h2>
+            <p class="panel-desc">同步量測相同 Edge AIoT 訊息經由 QUIC 與 TCP+TLS 送達 Broker 之真實耗時</p>
+          </div>
+          <div class="legend-inline">
+            <span class="legend-item"><i class="swatch quic"></i>MQTT / QUIC</span>
+            <span class="legend-item"><i class="swatch tcp"></i>MQTT / TCP+TLS</span>
+            <span class="legend-item"><i class="swatch marker"></i>事件標記</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-latency"></canvas>
+        </div>
+      </article>
+
+      <article class="panel chart-panel">
+        <div class="panel-head compact">
+          <div>
+            <h2 id="bar-chart-title">分通道 P95 延遲對比 (HoL 隔離效果)</h2>
+            <p class="panel-desc" id="bar-chart-desc">比較高頻重載影像對緊急告警通道之干擾程度</p>
+          </div>
+          <div class="tab-switch" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="channels" id="tab-channels">分通道 HoL</button>
+            <button type="button" class="tab-btn" data-tab="handshakes" id="tab-handshakes">握手耗時</button>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="chart-comparison"></canvas>
+        </div>
+      </article>
+    </section>
+
+    <!-- 4. Edge AIoT Live Vision & Dual-Transport Frame Comparison -->
+    <section class="panel vision-panel" aria-labelledby="vision-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="vision-title">Edge AIoT 智慧工安影像辨識與雙協議畫面即時對照</h2>
+          <p class="panel-desc">OpenCV 即時偵測禁區人員入侵與設備過熱異常；弱網或切網時可直接對比 QUIC 與 TCP+TLS 接收端畫面同步差異</p>
+        </div>
+        <div class="vision-controls">
+          <div class="source-switch" role="group" aria-label="影像來源選擇">
+            <button type="button" class="preset-btn active" id="src-synthetic">智慧廠區 AI 模擬鏡頭</button>
+            <button type="button" class="preset-btn" id="src-browser">啟用筆電攝影機 (Webcam)</button>
+          </div>
+          <button type="button" class="btn btn-danger" id="btn-trigger-anomaly">觸發模擬入侵／過熱事件</button>
+        </div>
+      </div>
+
+      <div class="ai-telemetry-strip">
+        <div class="ai-stat">
+          <span class="ai-stat-k">場域狀態</span>
+          <strong class="ai-badge safe" id="ai-zone-status">SAFE</strong>
+        </div>
+        <div class="ai-stat">
+          <span class="ai-stat-k">偵測人數 / 物件</span>
+          <strong class="mono" id="ai-persons">0</strong>
+        </div>
+        <div class="ai-stat">
+          <span class="ai-stat-k">感測溫度 / 濕度</span>
+          <strong class="mono" id="ai-env">-- °C / -- %</strong>
+        </div>
+        <div class="ai-stat">
+          <span class="ai-stat-k">Edge AI 處理速率</span>
+          <strong class="mono" id="ai-fps">0.0 FPS</strong>
+        </div>
+        <div class="ai-stat">
+          <span class="ai-stat-k">雙協議影像畫面差距</span>
+          <strong class="mono" id="ai-frame-delta">同步 (Δ 0 幀)</strong>
+        </div>
+      </div>
+
+      <div class="feeds-grid">
+        <div class="feed-card">
+          <div class="feed-header">
+            <span class="proto-tag quic">Broker 透過 MQTT / QUIC 接收</span>
+            <span class="mono feed-meta" id="meta-frame-quic">Frame #-- | Stream #-- | -- ms</span>
+          </div>
+          <div class="feed-viewport">
+            <img id="img-frame-quic" alt="經由 MQTT over QUIC 接收之 Edge AIoT 辨識畫面" />
+          </div>
+        </div>
+
+        <div class="feed-card">
+          <div class="feed-header">
+            <span class="proto-tag tcp">Broker 透過 MQTT / TCP+TLS 接收</span>
+            <span class="mono feed-meta" id="meta-frame-tcp">Frame #-- | Single Stream | -- ms</span>
+          </div>
+          <div class="feed-viewport">
+            <img id="img-frame-tcp" alt="經由 MQTT over TCP+TLS 接收之 Edge AIoT 辨識畫面" />
+            <div class="lag-overlay hidden" id="tcp-lag-badge">TCP 連線中斷或受 HoL 阻塞延遲中</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hidden local webcam capture helpers -->
+      <video id="browser-webcam-video" autoplay playsinline muted class="hidden"></video>
+      <canvas id="browser-webcam-canvas" width="480" height="270" class="hidden"></canvas>
+    </section>
+
+    <!-- 5. Protocol Event Inspector & Migration History -->
+    <section class="inspector-grid" aria-label="協議事件檢視與連線遷移紀錄">
+      <article class="panel">
+        <div class="panel-head compact">
+          <div>
+            <h2>即時協議封包與事件紀錄 (Protocol Inspector)</h2>
+            <p class="panel-desc">即時追蹤 QUIC 0-RTT、Stream ID 分配、PATH_MIGRATION 與 TCP RST 重建事件</p>
+          </div>
+          <div class="filter-bar" role="group" aria-label="事件篩選">
+            <button type="button" class="filter-btn active" data-filter="all">全部</button>
+            <button type="button" class="filter-btn" data-filter="quic">QUIC</button>
+            <button type="button" class="filter-btn" data-filter="tcp">TCP</button>
+            <button type="button" class="filter-btn" data-filter="netem">NetEm</button>
+          </div>
+        </div>
+        <div class="event-log mono" id="event-log" role="log" aria-live="polite"></div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head compact">
+          <div>
+            <h2>網路切網遷移與握手歷史明細</h2>
+            <p class="panel-desc">直接作為期末簡報數據與現場 Demo 問答佐證</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>時間</th>
+                <th>協議</th>
+                <th>類型</th>
+                <th>耗時 / 中斷</th>
+                <th>詳細狀態</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody">
+              <tr><td colspan="5" class="empty-cell">尚無切網或重連測試紀錄，請點擊上方控制鈕執行實測</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>MQTT over QUIC (RFC 9000 via aioquic) vs. MQTT over TCP+TLS 1.3 — OASIS MQTT 3.1.1 Wire Protocol</span>
+      <span class="mono" id="footer-stats">Uptime: 0s | Sent QUIC: 0 | Sent TCP: 0</span>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

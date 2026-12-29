@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-12-29 10:12:08",
+  "scenarios": {
+    "handshake_60ms_rtt": {
+      "rtt_ms": 60,
+      "tcp_tls_avg_ms": 189.2,
+      "quic_1rtt_avg_ms": 131.08,
+      "quic_0rtt_avg_ms": 69.28,
+      "speedup_0rtt_vs_tcp_pct": 63.4
+    },
+    "baseline_15ms_0loss": {
+      "quic_alert_p95_ms": 13.29,
+      "tcp_alert_p95_ms": 27.67,
+      "quic_alert_avg_ms": 11.0,
+      "tcp_alert_avg_ms": 17.89
+    },
+    "weak_net_65ms_10loss": {
+      "quic_alert_avg_ms": 94.42,
+      "tcp_alert_avg_ms": 111.85,
+      "quic_alert_p95_ms": 255.54,
+      "tcp_alert_p95_ms": 286.01,
+      "p95_reduction_pct": 10.7,
+      "tcp_hol_stalls": 13,
+      "quic_udp_dropped_recovered": 45
+    },
+    "handover_migration_45ms": {
+      "quic_migrations_zero_outage": 2,
+      "quic_disruption_ms": 0.0,
+      "tcp_avg_outage_ms": 396.57,
+      "tcp_disconnects": 2
+    }
+  }
+}
